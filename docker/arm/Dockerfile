@@ -43,7 +43,13 @@ COPY from-bde2020/hive/startup.sh /usr/local/bin/startup.sh
 COPY from-bde2020/namenode/run.sh /run-namenode.sh
 COPY from-bde2020/datanode/run.sh /run-datanode.sh
 COPY run-metastore.sh /run-metastore.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/startup.sh /run-namenode.sh /run-datanode.sh /run-metastore.sh
+# entrypoint.sh appends to *-site.xml on every start; keep the empty files so each start begins from
+# them (entrypoint-fresh-conf.sh) instead of adding the same properties again after a restart
+COPY entrypoint-fresh-conf.sh /usr/local/bin/entrypoint-fresh-conf.sh
+RUN mkdir -p /opt/conf-pristine/hadoop /opt/conf-pristine/hive \
+ && cp /etc/hadoop/*-site.xml /opt/conf-pristine/hadoop/ \
+ && cp /opt/hive/conf/hive-site.xml /opt/conf-pristine/hive/
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/entrypoint-fresh-conf.sh /usr/local/bin/startup.sh /run-namenode.sh /run-datanode.sh /run-metastore.sh
 
 ENV HADOOP_VERSION=2.7.4 \
     HADOOP_PREFIX=/opt/hadoop-2.7.4 \
@@ -58,5 +64,5 @@ ENV HADOOP_VERSION=2.7.4 \
     PATH=/opt/hive/bin:/opt/hadoop-2.7.4/bin:/opt/java/openjdk/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 WORKDIR /opt
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+ENTRYPOINT ["/usr/local/bin/entrypoint-fresh-conf.sh"]
 CMD ["startup.sh"]
