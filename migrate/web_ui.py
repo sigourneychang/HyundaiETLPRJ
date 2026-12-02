@@ -522,6 +522,8 @@ def make_handler(app):
                     return self._send(200, app.target_dbs.get(refresh=q.get('refresh') == '1'))
                 if u.path == '/api/history':
                     return self._send(200, app.history.all())
+                if u.path == '/api/sources-set':
+                    return self._send(200, sources_set(os.path.dirname(app.config)))
                 if u.path == '/api/sources-files':
                     return self._send(200, sources_files(os.path.dirname(app.config)))
                 if u.path == '/api/sources-file':
@@ -605,6 +607,23 @@ def sources_files(conf_dir):
         out.append({'name': name, 'count': n,
                     'mtime': datetime.datetime.fromtimestamp(os.path.getmtime(path)).strftime('%Y-%m-%d %H:%M')})
     return out
+
+
+def sources_set(conf_dir):
+    """원본 칸에서 sources.csv 에 없는 테이블을 흐리게 하려고: {file, mtime, tables:[db.table], dbs:[table * 인 db]}.
+    hive_migrate.py 와 같은 규칙으로 읽음. 파일이 없으면 file=None (화면은 흐리게 하지 않음)."""
+    path = os.path.join(conf_dir, 'sources.csv')
+    shown = os.path.join(os.path.basename(conf_dir), 'sources.csv')
+    if not os.path.isfile(path):
+        return {'file': None}
+    mtime = datetime.datetime.fromtimestamp(os.path.getmtime(path)).strftime('%Y-%m-%d %H:%M:%S')
+    try:
+        rows = hm.read_sources(path, allow_empty=True)
+    except SystemExit as e:   # read_sources 는 형식 오류를 SystemExit 로 알림
+        return {'file': shown, 'mtime': mtime, 'error': str(e)}
+    return {'file': shown, 'mtime': mtime,
+            'tables': sorted('%s.%s' % r for r in rows if r[1] != '*'),
+            'dbs': sorted({r[0] for r in rows if r[1] == '*'})}
 
 
 def _choice(v, allowed):
