@@ -8,7 +8,6 @@
 # Native arm64 images (no Rosetta): Hadoop/Hive run from hive2-arm:2.3.2 (docker/arm/Dockerfile,
 # same Hadoop 2.7.4 / Hive 2.3.2 as the bde2020 images) and the metastore DB from postgres:9.5.
 #   build once:  docker build -t hive2-arm:2.3.2 docker/arm
-# The previous amd64 (bde2020, Rosetta) setup is kept in docker-compose.amd64.yml.
 # Base images are pulled via mirror.gcr.io (Docker Hub mirror) to avoid pull rate limits (429).
 #
 #                  src cluster                 tgt cluster
