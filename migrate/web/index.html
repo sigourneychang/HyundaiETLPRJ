@@ -128,6 +128,7 @@ input[type=number] { width: 56px; }
 .modal .foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .ask-body { white-space: pre-wrap; line-height: 1.6; max-height: 50vh; overflow: auto; }
 .ask-body .warn { color: var(--bad); font-weight: 600; }
+.ask-body label.pick { display: flex; gap: 8px; align-items: center; padding: 3px 0; cursor: pointer; white-space: normal; }
 .ask-extra { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .ask-extra input[type=text] { width: 100%; border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; }
 .ask-extra label { display: flex; gap: 6px; align-items: flex-start; }
@@ -186,7 +187,7 @@ button.primary.danger { background: var(--bad); border-color: var(--bad); color:
     <div class="panel-head">
       <div class="title"><b>이관 목록</b>
         <span class="tools">
-          <button class="small" id="btnImport" title="sources.csv 파일을 읽어 이관 목록에 추가">불러오기</button>
+          <button class="small" id="btnImport" title="설정 폴더(conf)의 sources.csv 등 이관 목록 파일을 읽어 이관 목록에 추가">불러오기</button>
           <button class="small" id="btnExport" title="이관 목록을 sources.csv 형식으로 저장">저장</button>
           <button class="small" id="btnClear" title="이관 목록을 모두 비움 (대상 클러스터는 바뀌지 않음)">비우기</button>
         </span></div>
@@ -908,10 +909,31 @@ $('btnExport').onclick = () => {
                      download: 'sources.csv' });
   document.body.append(a); a.click(); a.remove();
 };
-$('btnImport').onclick = () => $('fileImport').click();
+// 불러오기: 설정 폴더(conf/)의 sources*.csv(인벤토리가 만든 목록, 웨이브, drift)를 먼저 보여주고, 없거나 원하면 PC의 파일
+$('btnImport').onclick = async () => {
+  let files = [];
+  try { files = await api('/api/sources-files'); } catch (e) { toast(e.message, true); }
+  if (!files.length) return $('fileImport').click();
+  const PC = '__pc__';
+  const radios = [...files.map(f => ({ v: f.name, label: `${f.name}  (${f.count.toLocaleString()}개, ${f.mtime})` })),
+                  { v: PC, label: 'PC에서 파일 선택…' }]
+    .map((o, i) => { const r = h('input', { type: 'radio', name: 'srcFile', value: o.v, checked: i === 0 });
+                     return [r, h('label', { class: 'pick' }, r, h('span', {}, o.label))]; });
+  const ok = await ask({ title: '이관 목록 불러오기',
+                         body: [h('div', {}, '설정 폴더의 이관 목록 파일을 이관 목록에 추가합니다.'), ...radios.map(x => x[1])],
+                         ok: '불러오기' });
+  if (!ok) return;
+  const pick = radios.find(([r]) => r.checked)[0].value;
+  if (pick === PC) return $('fileImport').click();
+  try { const f = await api('/api/sources-file?name=' + encodeURIComponent(pick)); await importSources(f.text); }
+  catch (e) { toast(e.message, true); }
+};
 $('fileImport').onchange = async e => {
   const file = e.target.files[0]; e.target.value = ''; if (!file) return;
-  const text = await file.text(); const keys = [], miss = [];
+  await importSources(await file.text());
+};
+async function importSources(text) {
+  const keys = [], miss = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim(); if (!line || line.startsWith('#')) continue;
     const [db, t, tdb] = line.split(',').map(s => (s || '').trim().replace(/^"|"$/g, ''));
@@ -925,7 +947,7 @@ $('fileImport').onchange = async e => {
   const n = addToQueue(keys);
   toast(`이관 목록에 ${n}개를 추가했습니다` + (miss.length ? ` (인벤토리에 없는 DB: ${miss.join(', ')})` : ''), miss.length > 0);
   renderSource(); renderTarget();
-};
+}
 
 // ------------------------------------------------------------------ 실행 / 중지
 function opts() {

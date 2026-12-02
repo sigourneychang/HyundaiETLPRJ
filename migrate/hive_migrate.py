@@ -1900,7 +1900,8 @@ def print_summary(jobs):
 def main():
     ap = argparse.ArgumentParser(description='Hive 2.x cluster-to-cluster migration')
     ap.add_argument('-c', '--config', required=True, help='INI config (clusters, distcp, options)')
-    ap.add_argument('-s', '--sources', help='CSV: db,table (table * = whole db)')
+    ap.add_argument('-s', '--sources', help='CSV: db,table[,tgt_db] (table * = whole db). Default: sources.csv '
+                                            'in the config file\'s folder (conf/sources.csv, written by hive_inventory.py)')
     ap.add_argument('--dry-run', action='store_true', help='read metadata and print the plan only')
     ap.add_argument('--parallel', type=int, help='override [run] parallel (tables/views at a time)')
     ap.add_argument('--small-parallel', type=int, help=argparse.SUPPRESS)   # removed; accepted and ignored
@@ -1923,7 +1924,9 @@ def main():
     ap.add_argument('--report-dir', default='reports')
     a = ap.parse_args()
     if not a.sources and not a.restore_reports:
-        ap.error('-s/--sources is required')
+        a.sources = os.path.join(os.path.dirname(os.path.abspath(a.config)), 'sources.csv')
+        if not os.path.isfile(a.sources):
+            ap.error('no -s/--sources given and %s does not exist (run hive_inventory.py first)' % a.sources)
 
     cfg = load_config(a.config)
     for key, val in (('parallel', a.parallel),

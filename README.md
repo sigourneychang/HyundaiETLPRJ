@@ -24,17 +24,19 @@ DB 전체나 테이블 단위로 옮기고, 옮긴 뒤 원본과 대상의 행 �
 ## 사용법
 
 ```bash
-# 1) 원본 인벤토리 (읽기 전용). --split-by-size: 이관 목록을 크기별 웨이브 파일로 나눔
+# 1) 원본 인벤토리 (읽기 전용). 이관 목록을 conf/sources.csv 로 만듦 (이전 파일은 reports/sources_backup_<시각>/ 로 옮김)
+#    --split-by-size: 크기별 웨이브 파일 conf/sources_wave*_NNN.csv 로 나눔
 python3 migrate/hive_inventory.py -c conf/prod.ini --all --split-by-size
 
-# 2) 이관 - sources.csv: "db,table[,tgt_db]" (table 이 * 이면 DB 전체). 웨이브 파일을 순서대로 하나씩
-python3 migrate/hive_migrate.py -c conf/prod.ini -s sources.csv --dry-run      # 계획만 확인
-python3 migrate/hive_migrate.py -c conf/prod.ini -s sources.csv --parallel 4
+# 2) 이관 - sources.csv: "db,table[,tgt_db]" (table 이 * 이면 DB 전체). -s 가 없으면 conf/sources.csv
+python3 migrate/hive_migrate.py -c conf/prod.ini --dry-run                     # 계획만 확인
+python3 migrate/hive_migrate.py -c conf/prod.ini --parallel 4
+python3 migrate/hive_migrate.py -c conf/prod.ini -s conf/sources_wave1_small_001.csv   # 웨이브 파일은 순서대로 하나씩
 
-# 3) 전환 직전: 이관 뒤 원본이 바뀐 테이블 찾기 -> 나온 목록을 --if-exists replace 로 다시 이관
+# 3) 전환 직전: 이관 뒤 원본이 바뀐 테이블 찾기 -> conf/sources_drift.csv 를 --if-exists replace 로 다시 이관
 python3 migrate/hive_inventory.py -c conf/prod.ini --drift reports
 
-# 4) 웹 화면 (기본 127.0.0.1:8080, 원격 서버라면 SSH 터널로 접속)
+# 4) 웹 화면 (기본 127.0.0.1:8080, 원격 서버라면 SSH 터널로 접속). [불러오기]로 conf/sources*.csv 를 고름
 python3 migrate/web_ui.py -c conf/prod.ini
 ```
 

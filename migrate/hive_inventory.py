@@ -13,20 +13,25 @@ SerDe), that batch is retried table by table and the bad table is reported.
 
 It also writes a ready-to-use sources CSV for hive_migrate.py (grouped by db and
 kind, with sizes in comments; ERROR/UNSUPPORTED tables commented out with the
-reason). Because the source is frozen, that file can be regenerated later from
-the inventory CSV alone, without touching the cluster (--from-inventory).
+reason) as sources.csv in the config file's folder (conf/sources.csv), where
+hive_migrate.py and the web UI pick it up. Existing sources files there are
+moved to reports/sources_backup_<time>/ first. Because the source is frozen,
+that file can be regenerated later from the inventory CSV alone, without
+touching the cluster (--from-inventory).
 
 Usage:
   python3 migrate/hive_inventory.py -c conf/local.ini --all
-  python3 migrate/hive_inventory.py -c conf/local.ini -s conf/sources.csv
-  python3 migrate/hive_inventory.py --from-inventory reports/inventory_X.csv -o conf/sources.csv
+  python3 migrate/hive_inventory.py -c conf/local.ini -s my_tables.csv
+  python3 migrate/hive_inventory.py --from-inventory reports/inventory_X.csv
 """
 import argparse
 import configparser
 import csv
 import datetime
+import glob
 import os
 import re
+import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
@@ -481,15 +486,32 @@ def write_waves(records, base, origin, small_max, medium_max, max_per_file):
     return out
 
 
-def write_drift(rows, base):
-    """<base>.csv: every checked table; <base>_sources.csv: the changed ones, to migrate again with
+def backup_sources(paths, report_dir, stamp):
+    """Move existing sources files that are about to be rewritten to <report_dir>/sources_backup_<stamp>/,
+    so hand edits (commented-out lines) are not lost. Returns the backup dir or None."""
+    old = [p for p in paths if os.path.isfile(p)]
+    if not old:
+        return None
+    dest = os.path.join(report_dir, 'sources_backup_%s' % stamp)
+    n = 1
+    while os.path.exists(dest):   # two runs in the same second must not overwrite the first backup
+        n += 1
+        dest = os.path.join(report_dir, 'sources_backup_%s_%d' % (stamp, n))
+    os.makedirs(dest)
+    for p in old:
+        shutil.move(p, os.path.join(dest, os.path.basename(p)))
+    return dest
+
+
+def write_drift(rows, base, sources_path):
+    """<base>.csv: every checked table; sources_path: the changed ones, to migrate again with
     --if-exists replace (db,table,tgt_db)."""
     with open(base + '.csv', 'w', newline='', encoding='utf-8') as f:
         w = csv.DictWriter(f, fieldnames=['src', 'tgt', 'kind', 'result', 'detail', 'run_id'])
         w.writeheader()
         w.writerows(rows)
     changed = [r for r in rows if r['result'] == 'changed']
-    with open(base + '_sources.csv', 'w', newline='', encoding='utf-8') as f:
+    with open(sources_path, 'w', newline='', encoding='utf-8') as f:
         f.write('# source tables changed since they were migrated (%s.csv)\n'
                 '# migrate again with: --if-exists replace\n' % os.path.basename(base))
         w = csv.writer(f)
@@ -522,7 +544,7 @@ def main():
                        help='before the cut-over: list tables OK on the target (result CSVs in REPORT_DIR) '
                             'whose source changed since they were migrated')
     ap.add_argument('-o', '--sources-out', help='where to write the generated sources CSV '
-                    '(default: next to the inventory report)')
+                    '(default: sources.csv in the config file\'s folder, e.g. conf/sources.csv)')
     ap.add_argument('--batch-size', type=int, help='override [inventory] batch_size')
     ap.add_argument('--parallel', type=int, help='override [run] parallel')
     ap.add_argument('--recent-days', type=int, default=RECENT_DAYS,
@@ -543,18 +565,27 @@ def main():
     if a.max_per_file < 1:
         ap.error('--max-per-file must be at least 1')
 
-    def sources(records, default_base, origin):
+    # sources files go next to the config (conf/), where people look for them, not into reports/
+    sources_dir = os.path.dirname(os.path.abspath(a.config)) if a.config else 'conf'
+    stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+
+    def sources(records, origin):
+        base = os.path.splitext(a.sources_out)[0] if a.sources_out else os.path.join(sources_dir, 'sources')
+        # the whole family (single file, waves, not migratable): switching between single file and waves
+        # must not leave stale files from the previous run next to the new ones
+        old = ([base + '.csv', base + '_not_migratable.csv'] +
+               [p for p in glob.glob(base + '_wave*_*.csv')
+                if re.match(r'^_wave\d_[a-z]+_\d{3}\.csv$', p[len(base):])])
+        bak = backup_sources(old, a.report_dir, stamp)
+        note = '\n           (previous files moved to %s)' % bak if bak else ''
         if a.split_by_size:
-            files = write_waves(records, os.path.splitext(a.sources_out)[0] if a.sources_out else default_base,
-                                origin, small_max, medium_max, a.max_per_file)
-            return '\n'.join('           %s  (%d)' % f for f in files).lstrip()
-        out = a.sources_out or default_base + '.csv'
-        n_ok, n_bad = write_sources(records, out, origin)
-        return '%s  (%d to migrate, %d commented out)' % (out, n_ok, n_bad)
+            files = write_waves(records, base, origin, small_max, medium_max, a.max_per_file)
+            return '\n'.join('           %s  (%d)' % f for f in files).lstrip() + note
+        n_ok, n_bad = write_sources(records, base + '.csv', origin)
+        return '%s  (%d to migrate, %d commented out)%s' % (base + '.csv', n_ok, n_bad, note)
 
     if a.from_inventory:
-        print('sources:   ' + sources(load_inventory_csv(a.from_inventory),
-                                      os.path.splitext(a.from_inventory)[0] + '_sources', a.from_inventory))
+        print('sources:   ' + sources(load_inventory_csv(a.from_inventory), a.from_inventory))
         return
     if not a.config:
         ap.error('-c/--config is required unless --from-inventory is used')
@@ -566,7 +597,6 @@ def main():
         cfg['run']['parallel'] = str(a.parallel)
 
     os.makedirs(a.report_dir, exist_ok=True)
-    stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
     if a.drift:
         base = os.path.join(a.report_dir, 'drift_%s' % stamp)
         log = Log(base + '.log')
@@ -575,7 +605,9 @@ def main():
         except CommandError as e:
             log.info('main', 'ABORTED: %s' % e)
             sys.exit(2)
-        changed = write_drift(rows, base)
+        drift_src = os.path.join(sources_dir, 'sources_drift.csv')
+        bak = backup_sources([drift_src], a.report_dir, stamp)
+        changed = write_drift(rows, base, drift_src)
         n = {}
         for r in rows:
             n[r['result']] = n.get(r['result'], 0) + 1
@@ -584,8 +616,9 @@ def main():
                 print('  %-8s %-45s %s' % (r['result'], r['src'] + (' -> ' + r['tgt'] if r['tgt'] != r['src'] else ''),
                                           r['detail'][:120]))
         print('\nchecked %d: %s' % (len(rows), '  '.join('%s=%d' % kv for kv in sorted(n.items()))))
-        print('drift:   %s.csv\nsources: %s_sources.csv  (%d changed: migrate again with --if-exists replace)'
-              '\nlog:     %s.log' % (base, base, len(changed), base))
+        print('drift:   %s.csv\nsources: %s  (%d changed: migrate again with --if-exists replace)%s'
+              '\nlog:     %s.log' % (base, drift_src, len(changed),
+                                     '\n         (previous file moved to %s)' % bak if bak else '', base))
         sys.exit(1 if changed or n.get('gone') else 0)
     base = os.path.join(a.report_dir, 'inventory_%s' % stamp)
     log = Log(base + '.log')
@@ -602,7 +635,7 @@ def main():
     summary = summarize(records, a.recent_days)
     with open(base + '_summary.txt', 'w', encoding='utf-8') as f:
         f.write(summary + '\n')
-    src_text = sources(records, base + '_sources', os.path.basename(base) + '.csv')
+    src_text = sources(records, os.path.basename(base) + '.csv')
     print('\n' + summary)
     print('\nelapsed: %s' % str(datetime.datetime.now() - started).split('.')[0])
     print('inventory: %s.csv\nsummary:   %s_summary.txt\nsources:   %s\nlog:       %s.log'

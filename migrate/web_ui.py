@@ -522,6 +522,17 @@ def make_handler(app):
                     return self._send(200, app.target_dbs.get(refresh=q.get('refresh') == '1'))
                 if u.path == '/api/history':
                     return self._send(200, app.history.all())
+                if u.path == '/api/sources-files':
+                    return self._send(200, sources_files(os.path.dirname(app.config)))
+                if u.path == '/api/sources-file':
+                    name = q.get('name', '')
+                    if not SOURCES_FILE_RE.match(name):
+                        return self._send(400, {'error': '잘못된 파일 이름: %s' % name})
+                    path = os.path.join(os.path.dirname(app.config), name)
+                    if not os.path.isfile(path):
+                        return self._send(404, {'error': '파일이 없습니다: %s' % name})
+                    with open(path, encoding='utf-8') as f:
+                        return self._send(200, {'name': name, 'text': f.read()})
                 if u.path == '/api/job':
                     return self._send(200, dict(app.jobs.state(_int(q.get('offset')) or 0), boot=BOOT_ID))
                 return self._send(404, {'error': 'not found'})
@@ -572,6 +583,28 @@ def make_handler(app):
                 return self._send(500, {'error': '%s: %s' % (type(e).__name__, e)})
 
     return Handler
+
+
+# conf/ 의 이관 목록 파일만 (sources.csv, 웨이브, drift). 경로가 섞인 이름은 받지 않음
+SOURCES_FILE_RE = re.compile(r'^sources[A-Za-z0-9_]*\.csv$')
+
+
+def sources_files(conf_dir):
+    """[{name, mtime, count}] conf_dir 의 sources*.csv, 이름순 (sources.csv 가 먼저, 웨이브는 실행 순서)."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(conf_dir, 'sources*.csv'))):
+        name = os.path.basename(path)
+        if not SOURCES_FILE_RE.match(name):
+            continue
+        n = 0
+        with open(path, encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith('#') and line.replace(' ', '') not in ('db,table', 'db,table,tgt_db'):
+                    n += 1
+        out.append({'name': name, 'count': n,
+                    'mtime': datetime.datetime.fromtimestamp(os.path.getmtime(path)).strftime('%Y-%m-%d %H:%M')})
+    return out
 
 
 def _choice(v, allowed):
